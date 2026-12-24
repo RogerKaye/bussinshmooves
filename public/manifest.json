@@ -1,0 +1,10 @@
+{
+  "name": "Bussin Shmooves",
+  "short_name": "Shmooves",
+  "description": "Arcade bubble shooter puzzle game inspired by Puzzle Bobble / Bust-A-Move",
+  "start_url": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#090d16",
+  "theme_color": "#0f172a"
+}

@@ -72,9 +72,11 @@ export class GameScene extends Phaser.Scene {
 
   // HUD
   private levelText!: Phaser.GameObjects.Text;
+  private levelNameText!: Phaser.GameObjects.Text;
   private scoreText!: Phaser.GameObjects.Text;
   private dropDotsGraphic!: Phaser.GameObjects.Graphics;
   private muteButtonText!: Phaser.GameObjects.Text;
+  private shootButtonContainer!: Phaser.GameObjects.Container;
 
   // Overlay
   private overlayContainer!: Phaser.GameObjects.Container;
@@ -213,19 +215,67 @@ export class GameScene extends Phaser.Scene {
       this.swapBubbles();
     });
 
-    // Shot countdown indicator (bottom-right)
-    const dropX = BOARD_RIGHT - 56;
-    const dropY = LAUNCHER_Y + 8;
+    // Ceiling drop countdown tucked cleanly under the danger line (left side)
     this.add
-      .text(dropX, dropY + 38, 'CEILING', {
+      .text(BOARD_LEFT + 8, DANGER_LINE_Y + 16, 'CEILING', {
         fontSize: '10px',
         fontStyle: 'bold',
         color: '#94a3b8',
+        letterSpacing: 1,
       })
-      .setOrigin(0.5)
+      .setOrigin(0, 0.5)
       .setDepth(6);
 
     this.dropDotsGraphic = this.add.graphics().setDepth(7);
+
+    // Dedicated SHOOT button (bottom-right) — great for mobile thumb firing without disturbing aim
+    const shootX = BOARD_RIGHT - 56;
+    const shootY = LAUNCHER_Y + 8;
+
+    this.shootButtonContainer = this.add.container(shootX, shootY).setDepth(11);
+
+    const shootBg = this.add.graphics();
+    shootBg.fillStyle(0x0284c7, 1);
+    shootBg.lineStyle(3, 0x38bdf8, 1);
+    shootBg.fillCircle(0, 0, 34);
+    shootBg.strokeCircle(0, 0, 34);
+
+    // Subtle top highlight arc
+    shootBg.fillStyle(0x7dd3fc, 0.25);
+    shootBg.fillCircle(0, -8, 22);
+
+    const shootLabel = this.add
+      .text(0, 0, 'SHOOT', {
+        fontSize: '13px',
+        fontStyle: 'bold',
+        color: '#ffffff',
+        letterSpacing: 0.8,
+      })
+      .setOrigin(0.5);
+
+    this.shootButtonContainer.add([shootBg, shootLabel]);
+
+    const shootHitZone = this.add
+      .zone(shootX, shootY, 88, 88)
+      .setInteractive({ useHandCursor: true })
+      .setDepth(12);
+
+    shootHitZone.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
+      pointer.event.stopPropagation();
+      sound.unlock();
+      if (this.state !== 'ready' || this.time.now < this.inputLockedUntil) return;
+
+      this.tweens.killTweensOf(this.shootButtonContainer);
+      this.shootButtonContainer.setScale(1);
+      this.tweens.add({
+        targets: this.shootButtonContainer,
+        scale: 0.88,
+        duration: 65,
+        yoyo: true,
+      });
+
+      this.fireShot();
+    });
   }
 
   private buildHud(): void {
@@ -235,15 +285,23 @@ export class GameScene extends Phaser.Scene {
     hudBg.fillRect(0, 0, GAME_WIDTH, BOARD_TOP - 10);
 
     this.levelText = this.add
-      .text(BOARD_LEFT, 20, 'STAGE 1', {
-        fontSize: '16px',
+      .text(BOARD_LEFT, 14, 'STAGE 1', {
+        fontSize: '15px',
         fontStyle: 'bold',
         color: '#38bdf8',
       })
       .setDepth(11);
 
+    this.levelNameText = this.add
+      .text(BOARD_LEFT, 36, 'WARM-UP', {
+        fontSize: '11px',
+        fontStyle: 'bold',
+        color: '#94a3b8',
+      })
+      .setDepth(11);
+
     this.scoreText = this.add
-      .text(GAME_WIDTH / 2, 20, '0', {
+      .text(GAME_WIDTH / 2, 12, '0', {
         fontSize: '22px',
         fontStyle: 'bold',
         color: '#f8fafc',
@@ -252,7 +310,7 @@ export class GameScene extends Phaser.Scene {
       .setDepth(11);
 
     this.add
-      .text(GAME_WIDTH / 2, 46, 'SCORE', {
+      .text(GAME_WIDTH / 2, 39, 'SCORE', {
         fontSize: '10px',
         fontStyle: 'bold',
         color: '#64748b',
@@ -263,7 +321,7 @@ export class GameScene extends Phaser.Scene {
 
     // Mute button
     this.muteButtonText = this.add
-      .text(BOARD_RIGHT - 54, 30, 'SFX', {
+      .text(BOARD_RIGHT - 62, 30, 'SFX', {
         fontSize: '12px',
         fontStyle: 'bold',
         color: '#e2e8f0',
@@ -284,7 +342,7 @@ export class GameScene extends Phaser.Scene {
 
     // Restart button
     const restartBtn = this.add
-      .text(BOARD_RIGHT - 10, 30, '↻', {
+      .text(BOARD_RIGHT - 16, 30, '↻', {
         fontSize: '16px',
         fontStyle: 'bold',
         color: '#e2e8f0',
@@ -410,18 +468,18 @@ export class GameScene extends Phaser.Scene {
       (pointer: Phaser.Input.Pointer, currentlyOver: Phaser.GameObjects.GameObject[]) => {
         sound.unlock();
         if (this.state !== 'ready' || this.time.now < this.inputLockedUntil) return;
-        if (currentlyOver.length > 0) return; // Ignore clicks on UI buttons / swap / overlay
+        if (currentlyOver.length > 0) return; // Ignore clicks on UI buttons / swap / shoot / overlay
         if (pointer.y < BOARD_TOP - 8) return; // Ignore HUD clicks
 
         this.isPointerAiming = true;
-        this.updateAimFromCoords(pointer.x, pointer.y);
+        this.updateAimFromCoords(pointer.x, pointer.y, pointer.wasTouch);
       }
     );
 
     this.input.on('pointermove', (pointer: Phaser.Input.Pointer) => {
       if (this.state !== 'ready') return;
       if (this.isPointerAiming || (!pointer.isDown && !pointer.wasTouch)) {
-        this.updateAimFromCoords(pointer.x, pointer.y);
+        this.updateAimFromCoords(pointer.x, pointer.y, pointer.wasTouch);
       }
     });
 
@@ -430,7 +488,14 @@ export class GameScene extends Phaser.Scene {
       this.isPointerAiming = false;
 
       if (this.state !== 'ready' || this.time.now < this.inputLockedUntil) return;
-      this.updateAimFromCoords(pointer.x, pointer.y);
+      this.updateAimFromCoords(pointer.x, pointer.y, pointer.wasTouch);
+
+      // On touch/mobile, lifting your finger locks the aim instead of shooting — tap SHOOT to fire!
+      if (pointer.wasTouch) {
+        this.isAimCancelled = false;
+        return;
+      }
+
       if (!this.isAimCancelled) {
         this.fireShot();
       }
@@ -468,7 +533,7 @@ export class GameScene extends Phaser.Scene {
 
       const coords = this.clientToGameCoords(ev.clientX, ev.clientY);
       if (coords) {
-        this.updateAimFromCoords(coords.x, coords.y);
+        this.updateAimFromCoords(coords.x, coords.y, ev.pointerType === 'touch');
       }
     };
 
@@ -496,7 +561,11 @@ export class GameScene extends Phaser.Scene {
       if (this.state !== 'ready' || this.time.now < this.inputLockedUntil) return;
       const coords = this.clientToGameCoords(ev.clientX, ev.clientY);
       if (coords) {
-        this.updateAimFromCoords(coords.x, coords.y);
+        this.updateAimFromCoords(coords.x, coords.y, ev.pointerType === 'touch');
+      }
+      if (ev.pointerType === 'touch') {
+        this.isAimCancelled = false;
+        return;
       }
       if (!this.isAimCancelled) {
         this.fireShot();
@@ -521,9 +590,9 @@ export class GameScene extends Phaser.Scene {
     });
   }
 
-  private updateAimFromCoords(x: number, y: number): void {
-    // Dragging below the launcher cancels the shot on mobile/touch
-    if (this.isPointerAiming && y > LAUNCHER_Y + 34) {
+  private updateAimFromCoords(x: number, y: number, isTouch = false): void {
+    // On desktop mouse, dragging below the launcher cancels the shot
+    if (!isTouch && this.isPointerAiming && y > LAUNCHER_Y + 34) {
       this.isAimCancelled = true;
       return;
     }
@@ -582,7 +651,8 @@ export class GameScene extends Phaser.Scene {
     this.nextColor = this.pickRandomAvailableColor();
     this.syncLauncherSprites();
 
-    this.levelText.setText(`STAGE ${index + 1} · ${level.name.toUpperCase()}`);
+    this.levelText.setText(`STAGE ${index + 1}`);
+    this.levelNameText.setText(level.name.toUpperCase());
     this.updateScoreDisplay();
     this.drawCeilingBar();
     this.drawDropIndicator();
@@ -977,17 +1047,16 @@ export class GameScene extends Phaser.Scene {
     const g = this.dropDotsGraphic;
     g.clear();
 
-    const centerX = BOARD_RIGHT - 56;
-    const centerY = LAUNCHER_Y + 8;
+    const startX = BOARD_LEFT + 68;
+    const centerY = DANGER_LINE_Y + 16;
     const count = this.shotsPerDrop;
     const spacing = 12;
-    const startX = centerX - ((count - 1) * spacing) / 2;
 
     for (let i = 0; i < count; i++) {
       const filled = i < this.shotsUntilDrop;
       const isWarning = this.shotsUntilDrop === 1 && filled;
       g.fillStyle(isWarning ? 0xf43f5e : filled ? 0x38bdf8 : 0x334155, 1);
-      g.fillCircle(startX + i * spacing, centerY, filled ? 4.5 : 3.5);
+      g.fillCircle(startX + i * spacing, centerY, filled ? 4 : 3);
     }
   }
 

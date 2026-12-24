@@ -22,6 +22,7 @@ import {
 import { gridToPixel, HexGrid } from '../game/hexGrid';
 import { getLevelData } from '../game/levels';
 import { sound } from '../game/sound';
+import { loadSaveData, writeSaveData } from '../game/storage';
 import { generateGameTextures, getBubbleTextureKey } from '../game/textures';
 
 interface BubbleNode {
@@ -43,7 +44,9 @@ export class GameScene extends Phaser.Scene {
   private state: GameState = 'ready';
 
   private levelIndex = 0;
+  private highestUnlockedStage = 0;
   private score = 0;
+  private highScore = 0;
   private ceilingOffsetRows = 0;
   private shotsPerDrop = 6;
   private shotsUntilDrop = 6;
@@ -52,6 +55,7 @@ export class GameScene extends Phaser.Scene {
   private isPointerAiming = false;
   private isAimCancelled = false;
   private inputLockedUntil = 0;
+  private isStageSelectOpen = false;
 
   private boundWindowPointerMove?: (ev: PointerEvent) => void;
   private boundWindowPointerDown?: (ev: PointerEvent) => void;
@@ -74,15 +78,17 @@ export class GameScene extends Phaser.Scene {
   private levelText!: Phaser.GameObjects.Text;
   private levelNameText!: Phaser.GameObjects.Text;
   private scoreText!: Phaser.GameObjects.Text;
+  private bestScoreText!: Phaser.GameObjects.Text;
   private dropDotsGraphic!: Phaser.GameObjects.Graphics;
   private muteButtonText!: Phaser.GameObjects.Text;
   private shootButtonContainer!: Phaser.GameObjects.Container;
 
-  // Overlay
+  // Overlay & Stage Select
   private overlayContainer!: Phaser.GameObjects.Container;
   private overlayTitle!: Phaser.GameObjects.Text;
   private overlaySubtitle!: Phaser.GameObjects.Text;
   private overlayButtonText!: Phaser.GameObjects.Text;
+  private stageSelectContainer?: Phaser.GameObjects.Container;
 
   // Keyboard
   private cursors!: Phaser.Types.Input.Keyboard.CursorKeys;
@@ -98,13 +104,29 @@ export class GameScene extends Phaser.Scene {
   }
 
   create(): void {
+    const saved = loadSaveData();
+    sound.muted = saved.muted;
+    this.highScore = saved.highScore;
+    this.highestUnlockedStage = saved.highestUnlockedStage;
+    this.score = saved.currentScore;
+
     generateGameTextures(this);
     this.buildBackgroundAndFrame();
     this.buildLauncher();
     this.buildHud();
     this.buildOverlay();
     this.setupInput();
-    this.loadLevel(0, true);
+    this.loadLevel(saved.currentStage, false);
+  }
+
+  private persistProgress(stageOverride?: number, scoreOverride?: number): void {
+    writeSaveData({
+      currentStage: stageOverride ?? this.levelIndex,
+      highestUnlockedStage: this.highestUnlockedStage,
+      highScore: this.highScore,
+      currentScore: scoreOverride ?? this.score,
+      muted: sound.muted,
+    });
   }
 
   private getCeilingY(): number {
@@ -263,7 +285,7 @@ export class GameScene extends Phaser.Scene {
     shootHitZone.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
       pointer.event.stopPropagation();
       sound.unlock();
-      if (this.state !== 'ready' || this.time.now < this.inputLockedUntil) return;
+      if (this.isStageSelectOpen || this.state !== 'ready' || this.time.now < this.inputLockedUntil) return;
 
       this.tweens.killTweensOf(this.shootButtonContainer);
       this.shootButtonContainer.setScale(1);
@@ -285,7 +307,7 @@ export class GameScene extends Phaser.Scene {
     hudBg.fillRect(0, 0, GAME_WIDTH, BOARD_TOP - 10);
 
     this.levelText = this.add
-      .text(BOARD_LEFT, 14, 'STAGE 1', {
+      .text(BOARD_LEFT, 14, 'STAGE 1 ▾', {
         fontSize: '15px',
         fontStyle: 'bold',
         color: '#38bdf8',
@@ -300,31 +322,47 @@ export class GameScene extends Phaser.Scene {
       })
       .setDepth(11);
 
+    const stageSelectZone = this.add
+      .zone(BOARD_LEFT + 62, 32, 128, 48)
+      .setInteractive({ useHandCursor: true })
+      .setDepth(12);
+
+    stageSelectZone.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
+      pointer.event.stopPropagation();
+      sound.unlock();
+      if (this.state === 'shooting' || this.state === 'animating') return;
+      if (this.isStageSelectOpen) {
+        this.closeStageSelect();
+      } else {
+        this.openStageSelect();
+      }
+    });
+
     this.scoreText = this.add
-      .text(GAME_WIDTH / 2, 12, '0', {
-        fontSize: '22px',
+      .text(GAME_WIDTH / 2, 11, '0', {
+        fontSize: '21px',
         fontStyle: 'bold',
         color: '#f8fafc',
       })
       .setOrigin(0.5, 0)
       .setDepth(11);
 
-    this.add
-      .text(GAME_WIDTH / 2, 39, 'SCORE', {
+    this.bestScoreText = this.add
+      .text(GAME_WIDTH / 2, 38, `BEST ${this.highScore.toLocaleString()}`, {
         fontSize: '10px',
         fontStyle: 'bold',
-        color: '#64748b',
-        letterSpacing: 1.5,
+        color: '#94a3b8',
+        letterSpacing: 1,
       })
       .setOrigin(0.5, 0)
       .setDepth(11);
 
     // Mute button
     this.muteButtonText = this.add
-      .text(BOARD_RIGHT - 62, 30, 'SFX', {
+      .text(BOARD_RIGHT - 62, 30, sound.muted ? 'MUTE' : 'SFX', {
         fontSize: '12px',
         fontStyle: 'bold',
-        color: '#e2e8f0',
+        color: sound.muted ? '#94a3b8' : '#e2e8f0',
         backgroundColor: '#1e293b',
         padding: { x: 8, y: 5 },
       })
@@ -338,6 +376,7 @@ export class GameScene extends Phaser.Scene {
       const muted = sound.toggleMute();
       this.muteButtonText.setText(muted ? 'MUTE' : 'SFX');
       this.muteButtonText.setColor(muted ? '#94a3b8' : '#e2e8f0');
+      this.persistProgress();
     });
 
     // Restart button
@@ -415,7 +454,7 @@ export class GameScene extends Phaser.Scene {
       if (this.state === 'won') {
         this.loadLevel(this.levelIndex + 1, false);
       } else {
-        this.loadLevel(this.levelIndex, false);
+        this.loadLevel(this.levelIndex, true);
       }
     });
 
@@ -467,7 +506,7 @@ export class GameScene extends Phaser.Scene {
       'pointerdown',
       (pointer: Phaser.Input.Pointer, currentlyOver: Phaser.GameObjects.GameObject[]) => {
         sound.unlock();
-        if (this.state !== 'ready' || this.time.now < this.inputLockedUntil) return;
+        if (this.isStageSelectOpen || this.state !== 'ready' || this.time.now < this.inputLockedUntil) return;
         if (currentlyOver.length > 0) return; // Ignore clicks on UI buttons / swap / shoot / overlay
         if (pointer.y < BOARD_TOP - 8) return; // Ignore HUD clicks
 
@@ -477,7 +516,7 @@ export class GameScene extends Phaser.Scene {
     );
 
     this.input.on('pointermove', (pointer: Phaser.Input.Pointer) => {
-      if (this.state !== 'ready') return;
+      if (this.isStageSelectOpen || this.state !== 'ready') return;
       if (this.isPointerAiming || (!pointer.isDown && !pointer.wasTouch)) {
         this.updateAimFromCoords(pointer.x, pointer.y, pointer.wasTouch);
       }
@@ -487,7 +526,7 @@ export class GameScene extends Phaser.Scene {
       if (!this.isPointerAiming) return;
       this.isPointerAiming = false;
 
-      if (this.state !== 'ready' || this.time.now < this.inputLockedUntil) return;
+      if (this.isStageSelectOpen || this.state !== 'ready' || this.time.now < this.inputLockedUntil) return;
       this.updateAimFromCoords(pointer.x, pointer.y, pointer.wasTouch);
 
       // On touch/mobile, lifting your finger locks the aim instead of shooting — tap SHOOT to fire!
@@ -526,7 +565,7 @@ export class GameScene extends Phaser.Scene {
 
   private setupWindowPointerListeners(): void {
     this.boundWindowPointerMove = (ev: PointerEvent) => {
-      if (this.state !== 'ready') return;
+      if (this.isStageSelectOpen || this.state !== 'ready') return;
       if (ev.target === this.game.canvas) return;
       if (!this.isPointerAiming && !this.isLargeViewport()) return;
       if (!this.isPointerAiming && ev.pointerType === 'touch') return;
@@ -543,7 +582,7 @@ export class GameScene extends Phaser.Scene {
       if (ev.button !== 0 && ev.pointerType === 'mouse') return;
 
       sound.unlock();
-      if (this.state !== 'ready' || this.time.now < this.inputLockedUntil) return;
+      if (this.isStageSelectOpen || this.state !== 'ready' || this.time.now < this.inputLockedUntil) return;
 
       const coords = this.clientToGameCoords(ev.clientX, ev.clientY);
       if (!coords) return;
@@ -651,11 +690,146 @@ export class GameScene extends Phaser.Scene {
     this.nextColor = this.pickRandomAvailableColor();
     this.syncLauncherSprites();
 
-    this.levelText.setText(`STAGE ${index + 1}`);
+    this.levelText.setText(`STAGE ${index + 1} ▾`);
     this.levelNameText.setText(level.name.toUpperCase());
     this.updateScoreDisplay();
     this.drawCeilingBar();
     this.drawDropIndicator();
+    this.persistProgress();
+  }
+
+  private openStageSelect(): void {
+    this.closeStageSelect();
+    this.isStageSelectOpen = true;
+    this.isPointerAiming = false;
+
+    const container = this.add.container(0, 0).setDepth(35);
+    this.stageSelectContainer = container;
+
+    const dimmer = this.add
+      .rectangle(GAME_WIDTH / 2, GAME_HEIGHT / 2, GAME_WIDTH, GAME_HEIGHT, 0x020617, 0.82)
+      .setInteractive();
+    dimmer.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
+      pointer.event.stopPropagation();
+      this.closeStageSelect();
+    });
+    container.add(dimmer);
+
+    const totalSlots = Math.max(10, Math.min(20, Math.ceil((this.highestUnlockedStage + 3) / 5) * 5));
+    const cols = 5;
+    const rows = Math.ceil(totalSlots / cols);
+    const cellSize = 54;
+    const gap = 10;
+    const gridW = cols * cellSize + (cols - 1) * gap;
+    const gridH = rows * cellSize + (rows - 1) * gap;
+
+    const cardW = Math.max(350, gridW + 44);
+    const cardH = gridH + 150;
+    const cardLeft = GAME_WIDTH / 2 - cardW / 2;
+    const cardTop = GAME_HEIGHT / 2 - cardH / 2;
+
+    const card = this.add.graphics();
+    card.fillStyle(0x1e293b, 1);
+    card.lineStyle(3, 0x38bdf8, 0.9);
+    card.fillRoundedRect(cardLeft, cardTop, cardW, cardH, 18);
+    card.strokeRoundedRect(cardLeft, cardTop, cardW, cardH, 18);
+    container.add(card);
+
+    // Block clicks inside the card from hitting the dimmer
+    const cardBlocker = this.add
+      .zone(GAME_WIDTH / 2, GAME_HEIGHT / 2, cardW, cardH)
+      .setInteractive();
+    cardBlocker.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
+      pointer.event.stopPropagation();
+    });
+    container.add(cardBlocker);
+
+    container.add(
+      this.add
+        .text(GAME_WIDTH / 2, cardTop + 32, 'SELECT STAGE', {
+          fontSize: '22px',
+          fontStyle: 'bold',
+          color: '#38bdf8',
+        })
+        .setOrigin(0.5)
+    );
+
+    const startX = GAME_WIDTH / 2 - gridW / 2 + cellSize / 2;
+    const startY = cardTop + 74 + cellSize / 2;
+
+    for (let i = 0; i < totalSlots; i++) {
+      const col = i % cols;
+      const row = Math.floor(i / cols);
+      const x = startX + col * (cellSize + gap);
+      const y = startY + row * (cellSize + gap);
+
+      const unlocked = i <= this.highestUnlockedStage;
+      const isCurrent = i === this.levelIndex;
+
+      const tile = this.add.graphics();
+      tile.fillStyle(isCurrent ? 0x0284c7 : unlocked ? 0x0f172a : 0x0f172a, unlocked ? 1 : 0.45);
+      tile.lineStyle(2, isCurrent ? 0x7dd3fc : unlocked ? 0x38bdf8 : 0x334155, unlocked ? 0.95 : 0.6);
+      tile.fillRoundedRect(x - cellSize / 2, y - cellSize / 2, cellSize, cellSize, 10);
+      tile.strokeRoundedRect(x - cellSize / 2, y - cellSize / 2, cellSize, cellSize, 10);
+      container.add(tile);
+
+      const label = this.add
+        .text(x, y, unlocked ? `${i + 1}` : '🔒', {
+          fontSize: unlocked ? '18px' : '15px',
+          fontStyle: 'bold',
+          color: isCurrent ? '#ffffff' : unlocked ? '#e2e8f0' : '#475569',
+        })
+        .setOrigin(0.5);
+      container.add(label);
+
+      if (unlocked) {
+        const zone = this.add
+          .zone(x, y, cellSize, cellSize)
+          .setInteractive({ useHandCursor: true });
+        zone.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
+          pointer.event.stopPropagation();
+          sound.unlock();
+          this.closeStageSelect();
+          this.loadLevel(i, false);
+        });
+        container.add(zone);
+      }
+    }
+
+    // Close button
+    const closeY = cardTop + cardH - 36;
+    const closeBg = this.add.graphics();
+    closeBg.fillStyle(0x334155, 1);
+    closeBg.fillRoundedRect(GAME_WIDTH / 2 - 64, closeY - 19, 128, 38, 10);
+    container.add(closeBg);
+
+    container.add(
+      this.add
+        .text(GAME_WIDTH / 2, closeY, 'CLOSE', {
+          fontSize: '14px',
+          fontStyle: 'bold',
+          color: '#f8fafc',
+        })
+        .setOrigin(0.5)
+    );
+
+    const closeZone = this.add
+      .zone(GAME_WIDTH / 2, closeY, 128, 38)
+      .setInteractive({ useHandCursor: true });
+    closeZone.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
+      pointer.event.stopPropagation();
+      this.closeStageSelect();
+    });
+    container.add(closeZone);
+  }
+
+  private closeStageSelect(): void {
+    this.isStageSelectOpen = false;
+    this.inputLockedUntil = this.time.now + 180;
+    if (this.stageSelectContainer) {
+      this.stageSelectContainer.destroy();
+      this.stageSelectContainer = undefined;
+    }
   }
 
   private pickRandomAvailableColor(): BubbleColorId {
@@ -1000,8 +1174,17 @@ export class GameScene extends Phaser.Scene {
     this.aimGuideGraphic.clear();
     sound.playWin();
 
+    const nextStage = this.levelIndex + 1;
+    if (nextStage > this.highestUnlockedStage) {
+      this.highestUnlockedStage = nextStage;
+    }
+    this.updateScoreDisplay();
+    this.persistProgress(nextStage, this.score);
+
     this.overlayTitle.setText('STAGE CLEAR!').setColor('#38bdf8');
-    this.overlaySubtitle.setText(`Total Score: ${this.score.toLocaleString()}`);
+    this.overlaySubtitle.setText(
+      `Score: ${this.score.toLocaleString()}   ·   Best: ${this.highScore.toLocaleString()}`
+    );
     this.overlayButtonText.setText('NEXT STAGE');
     this.overlayContainer.setVisible(true);
   }
@@ -1011,8 +1194,13 @@ export class GameScene extends Phaser.Scene {
     this.aimGuideGraphic.clear();
     sound.playLose();
 
+    this.updateScoreDisplay();
+    this.persistProgress(this.levelIndex, 0);
+
     this.overlayTitle.setText('GAME OVER').setColor('#fb7185');
-    this.overlaySubtitle.setText(`Final Score: ${this.score.toLocaleString()}`);
+    this.overlaySubtitle.setText(
+      `Score: ${this.score.toLocaleString()}   ·   Best: ${this.highScore.toLocaleString()}`
+    );
     this.overlayButtonText.setText('TRY AGAIN');
     this.overlayContainer.setVisible(true);
   }
@@ -1173,5 +1361,10 @@ export class GameScene extends Phaser.Scene {
 
   private updateScoreDisplay(): void {
     this.scoreText.setText(this.score.toLocaleString());
+    if (this.score > this.highScore) {
+      this.highScore = this.score;
+      this.persistProgress();
+    }
+    this.bestScoreText.setText(`BEST ${this.highScore.toLocaleString()}`);
   }
 }
